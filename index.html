@@ -1407,7 +1407,7 @@
       </button>
       <div class="app-menu" id="appMenu" role="menu">
         <button type="button" role="menuitem" id="helpBtn"><span class="mi">📖</span>使い方</button>
-        <button type="button" role="menuitem" id="statsBtn"><span class="mi">📊</span>統計をExcelで保存</button>
+        <button type="button" role="menuitem" id="statsBtn"><span class="mi">📊</span>統計をExcel・PDFで保存</button>
         <button type="button" role="menuitem" id="feedbackBtn"><span class="mi">💬</span>意見箱</button>
         <button type="button" role="menuitem" id="settingsBtn"><span class="mi">⚙️</span>設定</button>
         <a role="menuitem" id="adminLink" href="admin.html" hidden><span class="mi">🛠</span>管理画面</a>
@@ -2372,11 +2372,11 @@
 <div class="modal-overlay" id="statsModal">
   <div class="modal-box">
     <div class="modal-header">
-      <h2>統計をExcelで保存</h2>
+      <h2>統計をExcel・PDFで保存</h2>
       <button class="modal-close" data-close="statsModal">×</button>
     </div>
     <p style="font-size:12.5px; color:var(--text-dim); margin:0 0 14px; line-height:1.7;">
-      記録を集計して、グラフつきのExcelファイルにします。AIに渡して、トレーニングプランの相談に使えます。
+      記録を集計して、グラフつきのExcelまたはPDFにします。AIに渡して、トレーニングプランの相談に使えます。
     </p>
     <div class="field">
       <label>対象の期間</label>
@@ -2393,6 +2393,7 @@
     <div id="statsPreview" style="background:var(--surface); border-radius:var(--radius-sm); padding:12px 14px; font-size:12.5px; line-height:1.9; color:var(--text-dim); margin-bottom:14px;"></div>
     <div id="statsMsg" style="font-size:12.5px; min-height:18px; margin-bottom:10px; color:var(--text-dim);"></div>
     <button type="button" class="btn btn-primary" id="statsMakeBtn">Excelを作る</button>
+    <button type="button" class="btn btn-primary" id="statsMakePdfBtn" style="margin-top:10px;">PDFを作る</button>
     <button type="button" class="btn btn-primary" id="statsSaveBtn" style="display:none; margin-top:10px;">保存する / 共有する</button>
     <button type="button" class="btn btn-ghost" id="statsCopyBtn" style="margin-top:10px;">AIに渡す要約をコピー</button>
     <p style="font-size:11.5px; color:var(--text-faint); margin:12px 0 0; line-height:1.7;">
@@ -2547,6 +2548,7 @@ import { toAuthEmail } from "./membership.js";
 import { createSyncManager, createWriteLayer } from "./sync.js";
 import { buildStats, summaryText, todayJst as statsTodayJst, addDays as statsAddDays } from "./stats.js";
 import { buildWorkbook } from "./export-xlsx.js";
+import { buildPdf } from "./export-pdf.js";
 
 const app = initializeApp(firebaseConfig);
 
@@ -3355,7 +3357,7 @@ function startListeners(uid){
 }
 
 /* =========================================================
-   統計をExcelで保存(集計は stats.js、ブック作成は export-xlsx.js)
+   統計をExcel/PDFで保存(集計は stats.js、ブック作成は export-xlsx.js、PDFは export-pdf.js)
    ========================================================= */
 let statsRange = 'all';
 let statsBlob = null, statsFileName = '';
@@ -3494,10 +3496,12 @@ document.querySelectorAll('#statsRangeRow .preset-btn').forEach(btn=>{
     renderStatsPreview();
   });
 });
-document.getElementById('statsMakeBtn').addEventListener('click', async ()=>{
-  const btn = document.getElementById('statsMakeBtn');
+async function makeStatsFile(kind){
+  const btns = [document.getElementById('statsMakeBtn'), document.getElementById('statsMakePdfBtn')];
   const msg = document.getElementById('statsMsg');
-  btn.disabled = true;
+  btns.forEach(b=> b.disabled = true);
+  document.getElementById('statsSaveBtn').style.display = 'none';
+  statsBlob = null;
   msg.style.color = 'var(--text-dim)';
   try{
     msg.textContent = '集計しています…';
@@ -3507,14 +3511,24 @@ document.getElementById('statsMakeBtn').addEventListener('click', async ()=>{
       msg.textContent = 'この期間には、集計できる記録がありません';
       return;
     }
-    msg.textContent = 'Excelの部品を読み込んでいます…';
-    const ExcelJS = await loadExcelJS();
-    const charts = document.getElementById('statsWithCharts').checked ? renderStatsChartImages(st) : [];
-    msg.textContent = 'ファイルを作っています…';
-    const wb = buildWorkbook(ExcelJS, st, { charts, generatedAt: new Date() });
-    const buf = await wb.xlsx.writeBuffer();
-    statsBlob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-    statsFileName = `MUSCLE-LOG_統計_${statsTodayJst().replace(/-/g, '')}.xlsx`;
+    const day = statsTodayJst().replace(/-/g, '');
+    if (kind === 'pdf'){
+      msg.textContent = 'グラフとページを作っています…(少し時間がかかります)';
+      await new Promise(r => setTimeout(r, 30));
+      const charts = document.getElementById('statsWithCharts').checked ? renderStatsChartImages(st) : [];
+      const bytes = await buildPdf(st, { charts, generatedAt: new Date() });
+      statsBlob = new Blob([bytes], { type: 'application/pdf' });
+      statsFileName = `MUSCLE-LOG_統計_${day}.pdf`;
+    }else{
+      msg.textContent = 'Excelの部品を読み込んでいます…';
+      const ExcelJS = await loadExcelJS();
+      const charts = document.getElementById('statsWithCharts').checked ? renderStatsChartImages(st) : [];
+      msg.textContent = 'ファイルを作っています…';
+      const wb = buildWorkbook(ExcelJS, st, { charts, generatedAt: new Date() });
+      const buf = await wb.xlsx.writeBuffer();
+      statsBlob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+      statsFileName = `MUSCLE-LOG_統計_${day}.xlsx`;
+    }
     msg.style.color = 'var(--green)';
     msg.textContent = `作成しました(${Math.round(statsBlob.size / 1024)}KB)。下のボタンで保存してください`;
     document.getElementById('statsSaveBtn').style.display = '';
@@ -3523,9 +3537,11 @@ document.getElementById('statsMakeBtn').addEventListener('click', async ()=>{
     msg.style.color = 'var(--red)';
     msg.textContent = '作成できませんでした: ' + err.message;
   }finally{
-    btn.disabled = false;
+    btns.forEach(b=> b.disabled = false);
   }
-});
+}
+document.getElementById('statsMakeBtn').addEventListener('click', ()=> makeStatsFile('xlsx'));
+document.getElementById('statsMakePdfBtn').addEventListener('click', ()=> makeStatsFile('pdf'));
 document.getElementById('statsSaveBtn').addEventListener('click', async ()=>{
   const ok = await saveStatsFile();
   if (ok) showToast('保存しました');

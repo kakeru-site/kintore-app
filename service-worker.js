@@ -1,4 +1,4 @@
-const CACHE_NAME = 'muscle-log-shell-v6';
+const CACHE_NAME = 'muscle-log-shell-v7';
 const APP_SHELL = [
   './',
   './index.html',
@@ -10,6 +10,7 @@ const APP_SHELL = [
   './sync.js',
   './stats.js',
   './export-xlsx.js',
+  './export-pdf.js',
   './community.css',
   './icon-192.png',
   './icon-512.png'
