@@ -1407,6 +1407,7 @@
       </button>
       <div class="app-menu" id="appMenu" role="menu">
         <button type="button" role="menuitem" id="helpBtn"><span class="mi">📖</span>使い方</button>
+        <button type="button" role="menuitem" id="statsBtn"><span class="mi">📊</span>統計をExcelで保存</button>
         <button type="button" role="menuitem" id="feedbackBtn"><span class="mi">💬</span>意見箱</button>
         <button type="button" role="menuitem" id="settingsBtn"><span class="mi">⚙️</span>設定</button>
         <a role="menuitem" id="adminLink" href="admin.html" hidden><span class="mi">🛠</span>管理画面</a>
@@ -2367,6 +2368,39 @@
 </div>
 
 <!-- 設定モーダル -->
+<!-- 統計をExcelで保存 -->
+<div class="modal-overlay" id="statsModal">
+  <div class="modal-box">
+    <div class="modal-header">
+      <h2>統計をExcelで保存</h2>
+      <button class="modal-close" data-close="statsModal">×</button>
+    </div>
+    <p style="font-size:12.5px; color:var(--text-dim); margin:0 0 14px; line-height:1.7;">
+      記録を集計して、グラフつきのExcelファイルにします。AIに渡して、トレーニングプランの相談に使えます。
+    </p>
+    <div class="field">
+      <label>対象の期間</label>
+      <div class="filter-row" id="statsRangeRow" style="margin-bottom:0;">
+        <button type="button" class="preset-btn active" data-range="all">全期間</button>
+        <button type="button" class="preset-btn" data-range="12m">直近12か月</button>
+        <button type="button" class="preset-btn" data-range="6m">直近6か月</button>
+        <button type="button" class="preset-btn" data-range="3m">直近3か月</button>
+      </div>
+    </div>
+    <label class="check-row" style="display:flex; gap:10px; align-items:center; font-size:14px; margin:14px 0;">
+      <input type="checkbox" id="statsWithCharts" checked style="width:auto;"> グラフ(画像)を入れる
+    </label>
+    <div id="statsPreview" style="background:var(--surface); border-radius:var(--radius-sm); padding:12px 14px; font-size:12.5px; line-height:1.9; color:var(--text-dim); margin-bottom:14px;"></div>
+    <div id="statsMsg" style="font-size:12.5px; min-height:18px; margin-bottom:10px; color:var(--text-dim);"></div>
+    <button type="button" class="btn btn-primary" id="statsMakeBtn">Excelを作る</button>
+    <button type="button" class="btn btn-primary" id="statsSaveBtn" style="display:none; margin-top:10px;">保存する / 共有する</button>
+    <button type="button" class="btn btn-ghost" id="statsCopyBtn" style="margin-top:10px;">AIに渡す要約をコピー</button>
+    <p style="font-size:11.5px; color:var(--text-faint); margin:12px 0 0; line-height:1.7;">
+      Excelの「概要」シートに、AIへの依頼文も入っています。「要約をコピー」は、ファイルを添付できないAIに貼り付けて使えます。
+    </p>
+  </div>
+</div>
+
 <div class="modal-overlay" id="settingsModal">
   <div class="modal-box">
     <div class="modal-header">
@@ -2511,6 +2545,8 @@ import { createMembership } from "./membership-ui.js";
 import { createCommunity } from "./community.js";
 import { toAuthEmail } from "./membership.js";
 import { createSyncManager, createWriteLayer } from "./sync.js";
+import { buildStats, summaryText, todayJst as statsTodayJst, addDays as statsAddDays } from "./stats.js";
+import { buildWorkbook } from "./export-xlsx.js";
 
 const app = initializeApp(firebaseConfig);
 
@@ -3317,6 +3353,195 @@ function startListeners(uid){
     onListenError(err);
   });
 }
+
+/* =========================================================
+   統計をExcelで保存(集計は stats.js、ブック作成は export-xlsx.js)
+   ========================================================= */
+let statsRange = 'all';
+let statsBlob = null, statsFileName = '';
+const EXCELJS_URL = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
+
+function loadExcelJS(){
+  if (window.ExcelJS) return Promise.resolve(window.ExcelJS);
+  return new Promise((resolve, reject)=>{
+    const el = document.createElement('script');
+    el.src = EXCELJS_URL;
+    el.onload = ()=> window.ExcelJS ? resolve(window.ExcelJS) : reject(new Error('ExcelJS'));
+    el.onerror = ()=> reject(new Error('Excel用の部品を読み込めませんでした。通信状態をご確認ください'));
+    document.head.appendChild(el);
+  });
+}
+
+function collectStats(){
+  const today = statsTodayJst();
+  const months = { '12m': 12, '6m': 6, '3m': 3 }[statsRange];
+  const from = months ? statsAddDays(today, -Math.round(months * 30.4)) : null;
+  const sessions = [];
+  Object.keys(trainingDurationSessions).forEach(date=>{
+    (trainingDurationSessions[date] || []).forEach(x=>{ if (x && typeof x.start === 'string') sessions.push({ date, start: x.start, end: x.end, seconds: x.seconds }); });
+  });
+  return buildStats({
+    workoutLogs, weightEntries, trainingDurations, trainingSessions: sessions,
+    big3Entries: big3ManualEntries, exercises, phasePeriods
+  }, { from, today });
+}
+
+function renderStatsPreview(){
+  const st = collectStats();
+  const m = st.meta;
+  document.getElementById('statsPreview').innerHTML =
+    `対象: <b>${m.from}</b> 〜 <b>${m.to}</b>(${m.weeks}週間)<br>` +
+    `トレーニング日 <b>${m.trainingDays}</b>日 ・ 筋トレ記録 <b>${m.strengthWorkouts}</b>件 ・ 種目 <b>${m.exercises}</b> ・ 体重記録 <b>${m.weightRecords}</b>件`;
+  return st;
+}
+
+// グラフを画像にする(画面には出さず、画面外のcanvasに描いてPNGにする)
+function renderStatsChartImages(st){
+  const COLORS = ['#e5484d', '#f5a524', '#2fb8c9', '#46a758', '#8e4ec6', '#6e6e73'];
+  const out = [];
+  const bgPlugin = { id: 'whiteBg', beforeDraw(c){ const x = c.ctx; x.save(); x.globalCompositeOperation = 'destination-over'; x.fillStyle = '#ffffff'; x.fillRect(0, 0, c.width, c.height); x.restore(); } };
+  const make = (title, config)=>{
+    const canvas = document.createElement('canvas');
+    canvas.width = 1280; canvas.height = 600;
+    const chart = new Chart(canvas, {
+      ...config,
+      options: {
+        responsive: false, animation: false, devicePixelRatio: 1, spanGaps: true,
+        plugins: { title: { display: true, text: title, font: { size: 26, weight: 'bold' }, color: '#222' }, legend: { labels: { font: { size: 20 }, color: '#333' } } },
+        ...config.options,
+        scales: config.scales || undefined
+      },
+      plugins: [bgPlugin]
+    });
+    out.push({ title, dataUrl: canvas.toDataURL('image/png') });
+    chart.destroy();
+  };
+  const axis = (extra = {})=> ({ ticks: { font: { size: 18 }, color: '#444', maxTicksLimit: 14 }, grid: { color: '#e6e6e6' }, ...extra });
+  const w = st.weekly, mo = st.monthly;
+  const wl = w.map(x => x.weekStart.slice(5));
+  if (w.length){
+    make('週ごとのトレーニング時間と日数', { type: 'bar', data: { labels: wl, datasets: [
+      { label: 'トレーニング時間(分)', data: w.map(x => x.trainingMin), backgroundColor: COLORS[2], yAxisID: 'y' },
+      { label: 'トレーニング日数', type: 'line', data: w.map(x => x.trainingDays), borderColor: COLORS[0], backgroundColor: COLORS[0], borderWidth: 4, pointRadius: 5, yAxisID: 'y1' }] },
+      scales: { x: axis(), y: axis({ title: { display: true, text: '分', font: { size: 18 } }, beginAtZero: true }), y1: axis({ position: 'right', grid: { drawOnChartArea: false }, beginAtZero: true, title: { display: true, text: '日', font: { size: 18 } } }) } });
+    make('週ごとのボリュームとセット数', { type: 'bar', data: { labels: wl, datasets: [
+      { label: 'ボリューム(kg)', data: w.map(x => x.volume), backgroundColor: COLORS[1], yAxisID: 'y' },
+      { label: 'セット数', type: 'line', data: w.map(x => x.sets), borderColor: COLORS[4], backgroundColor: COLORS[4], borderWidth: 4, pointRadius: 5, yAxisID: 'y1' }] },
+      scales: { x: axis(), y: axis({ beginAtZero: true }), y1: axis({ position: 'right', grid: { drawOnChartArea: false }, beginAtZero: true }) } });
+  }
+  if (mo.length){
+    make('月ごとのトレーニング時間(合計と1回あたり)', { type: 'bar', data: { labels: mo.map(x => x.month), datasets: [
+      { label: '合計(分)', data: mo.map(x => x.trainingMin), backgroundColor: COLORS[2], yAxisID: 'y' },
+      { label: '1回あたり(分)', type: 'line', data: mo.map(x => x.avgSessionMin), borderColor: COLORS[0], backgroundColor: COLORS[0], borderWidth: 4, pointRadius: 6, yAxisID: 'y1' }] },
+      scales: { x: axis(), y: axis({ beginAtZero: true }), y1: axis({ position: 'right', grid: { drawOnChartArea: false }, beginAtZero: true }) } });
+  }
+  if (st.bodyWeight.length){
+    make('体重の推移', { type: 'line', data: { labels: st.bodyWeight.map(x => x.date.slice(2)), datasets: [
+      { label: '体重(kg)', data: st.bodyWeight.map(x => x.weight), borderColor: COLORS[5], backgroundColor: COLORS[5], pointRadius: 4, borderWidth: 2 },
+      { label: '7日平均', data: st.bodyWeight.map(x => x.ma7), borderColor: COLORS[0], backgroundColor: COLORS[0], pointRadius: 0, borderWidth: 5 }] },
+      scales: { x: axis(), y: axis() } });
+  }
+  if (w.some(x => x.bwAvg !== null)){
+    make('体重(週平均)とトレーニングボリューム', { type: 'bar', data: { labels: wl, datasets: [
+      { label: 'ボリューム(kg)', data: w.map(x => x.volume), backgroundColor: 'rgba(245,165,36,0.55)', yAxisID: 'y' },
+      { label: '体重の週平均(kg)', type: 'line', data: w.map(x => x.bwAvg), borderColor: COLORS[0], backgroundColor: COLORS[0], borderWidth: 4, pointRadius: 5, yAxisID: 'y1' }] },
+      scales: { x: axis(), y: axis({ beginAtZero: true }), y1: axis({ position: 'right', grid: { drawOnChartArea: false } }) } });
+  }
+  const topEx = st.exerciseSummary.slice(0, 5).map(e => e.exercise);
+  if (topEx.length && st.exerciseMonthly.length){
+    const ml = [...new Set(st.exerciseMonthly.map(x => x.month))].sort();
+    make('種目別の推定1RMの推移(ボリューム上位5種目)', { type: 'line', data: { labels: ml, datasets: topEx.map((name, i)=> ({
+      label: name, data: ml.map(m => { const r = st.exerciseMonthly.find(x => x.month === m && x.exercise === name); return r ? r.e1rm : null; }),
+      borderColor: COLORS[i], backgroundColor: COLORS[i], borderWidth: 4, pointRadius: 6 })) },
+      scales: { x: axis(), y: axis() } });
+  }
+  if (st.partOrder.length && w.length){
+    make('部位別の週あたりセット数', { type: 'bar', data: { labels: wl, datasets: st.partOrder.map((p, i)=> ({ label: p, data: st.partWeeklySets.map(r => r[p]), backgroundColor: COLORS[i % COLORS.length] })) },
+      scales: { x: axis({ stacked: true }), y: axis({ stacked: true, beginAtZero: true }) } });
+  }
+  return out;
+}
+
+async function saveStatsFile(){
+  if (!statsBlob) return;
+  const file = new File([statsBlob], statsFileName, { type: statsBlob.type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })){
+    try{ await navigator.share({ files: [file], title: statsFileName }); return true; }
+    catch(err){ if (err && err.name === 'AbortError') return false; /* 共有できなければ、ダウンロードにする */ }
+  }
+  const url = URL.createObjectURL(statsBlob);
+  const a = document.createElement('a');
+  a.href = url; a.download = statsFileName;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(()=> URL.revokeObjectURL(url), 60000);
+  return true;
+}
+
+document.getElementById('statsBtn').addEventListener('click', ()=>{
+  statsBlob = null;
+  document.getElementById('statsSaveBtn').style.display = 'none';
+  document.getElementById('statsMsg').textContent = '';
+  renderStatsPreview();
+  openModal('statsModal');
+});
+document.querySelectorAll('#statsRangeRow .preset-btn').forEach(btn=>{
+  btn.addEventListener('click', ()=>{
+    document.querySelectorAll('#statsRangeRow .preset-btn').forEach(b=> b.classList.remove('active'));
+    btn.classList.add('active');
+    statsRange = btn.dataset.range;
+    statsBlob = null;
+    document.getElementById('statsSaveBtn').style.display = 'none';
+    renderStatsPreview();
+  });
+});
+document.getElementById('statsMakeBtn').addEventListener('click', async ()=>{
+  const btn = document.getElementById('statsMakeBtn');
+  const msg = document.getElementById('statsMsg');
+  btn.disabled = true;
+  msg.style.color = 'var(--text-dim)';
+  try{
+    msg.textContent = '集計しています…';
+    const st = collectStats();
+    if (!st.meta.strengthWorkouts && !st.meta.weightRecords){
+      msg.style.color = 'var(--orange)';
+      msg.textContent = 'この期間には、集計できる記録がありません';
+      return;
+    }
+    msg.textContent = 'Excelの部品を読み込んでいます…';
+    const ExcelJS = await loadExcelJS();
+    const charts = document.getElementById('statsWithCharts').checked ? renderStatsChartImages(st) : [];
+    msg.textContent = 'ファイルを作っています…';
+    const wb = buildWorkbook(ExcelJS, st, { charts, generatedAt: new Date() });
+    const buf = await wb.xlsx.writeBuffer();
+    statsBlob = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+    statsFileName = `MUSCLE-LOG_統計_${statsTodayJst().replace(/-/g, '')}.xlsx`;
+    msg.style.color = 'var(--green)';
+    msg.textContent = `作成しました(${Math.round(statsBlob.size / 1024)}KB)。下のボタンで保存してください`;
+    document.getElementById('statsSaveBtn').style.display = '';
+  }catch(err){
+    console.error(err);
+    msg.style.color = 'var(--red)';
+    msg.textContent = '作成できませんでした: ' + err.message;
+  }finally{
+    btn.disabled = false;
+  }
+});
+document.getElementById('statsSaveBtn').addEventListener('click', async ()=>{
+  const ok = await saveStatsFile();
+  if (ok) showToast('保存しました');
+});
+document.getElementById('statsCopyBtn').addEventListener('click', async ()=>{
+  const text = summaryText(collectStats());
+  try{
+    await navigator.clipboard.writeText(text);
+    showToast('コピーしました。AIに貼り付けてください');
+  }catch(err){
+    // クリップボードが使えない環境では、選択できる形で表示する
+    const msg = document.getElementById('statsMsg');
+    msg.style.color = 'var(--orange)';
+    msg.textContent = 'コピーできませんでした。もう一度お試しください';
+  }
+});
 
 /* =========================================================
    意見箱（全利用ユーザー共通）
